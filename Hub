@@ -1,0 +1,1598 @@
+--!nocheck
+-- Toxic Ware — UI + lógica (silent aim RJR-style, combat, ESP, TP, tools)
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local CollectionService = game:GetService("CollectionService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+for _, name in ipairs({ "VoidlineUI", "ToxicWareUI" }) do
+	local old = playerGui:FindFirstChild(name)
+	if old then old:Destroy() end
+end
+
+local Camera = Workspace.CurrentCamera
+Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	Camera = Workspace.CurrentCamera or Camera
+end)
+
+local character, humanoid, root
+local function refreshChar(c)
+	character = c or player.Character
+	if not character then return end
+	humanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid", 6)
+	root = character:FindFirstChild("HumanoidRootPart") or character:WaitForChild("HumanoidRootPart", 6)
+end
+refreshChar(player.Character)
+player.CharacterAdded:Connect(function(c) task.wait(0.35) refreshChar(c) end)
+
+local World1 = game.PlaceId == 2753915549 or game.PlaceId == 85211729168715
+local World2 = game.PlaceId == 4442272183 or game.PlaceId == 79091703265657
+local World3 = game.PlaceId == 7449423635 or game.PlaceId == 100117331123089
+
+local Net = ReplicatedStorage:FindFirstChild("Modules") and ReplicatedStorage.Modules:FindFirstChild("Net")
+local Remotes = ReplicatedStorage:FindFirstChild("Remotes")
+
+local function CommF(...)
+	local r = Remotes and Remotes:FindFirstChild("CommF_")
+	if not r then return end
+	local a = {...}
+	local ok, res = pcall(function() return r:InvokeServer(unpack(a)) end)
+	return ok and res or nil
+end
+
+---------------------------------------------------------------- STATE / LOGIC
+local G = {
+	-- TP
+	SelectedPlayerName = nil, -- Players.Name
+	SelectedPlayerDisplay = nil,
+	TPTweenPlayer = false,
+	TPBypass = false,
+	ViewPlayer = false,
+	SelectedIsland = nil,
+	TPTweenIsland = false,
+	TweenSpeed = 300,
+	Height = 20,
+	PlayerDist = 5,
+	SpinPlayer = false,
+	SpinValue = 20,
+	-- Combat
+	FastAttack = false,
+	FastAttackPlayer = false,
+	FastAttackMob = false,
+	M1Gun = false,
+	M1Fruit = false,
+	M1Void = false,
+	BringMob = false,
+	BringBoat = false,
+	BringRange = 400,
+	-- Silent aim
+	M1RAimbot = false,
+	SkillAimbot = false,
+	AimbotSkills = { Z = true, X = true, C = true, V = true, F = true },
+	SilentMethod = "Closest Mouse",
+	Aim360 = false,
+	AimPredict = false,
+	TargetPlayers = true,
+	TargetNPCs = false,
+	TeamCheck = true,
+	ExcludePvP = true,
+	ExcludeSafe = true,
+	ShowLockLine = false,
+	TargetPart = "Head",
+	FOV = 140,
+	ShowFOV = false,
+	-- Hitbox
+	HitboxOn = false,
+	HitboxVisible = true,
+	HitboxSize = 10,
+	HitboxColor = Color3.fromRGB(255, 0, 0),
+	HitboxPlayers = true,
+	HitboxMobs = true,
+	-- ESP
+	ESPOn = false,
+	ESPName = true,
+	ESPLevel = true,
+	ESPBounty = true,
+	ESPFruit = true,
+	ESPDist = true,
+	ESPHP = true,
+	ESPHighlight = false,
+	ESPColor = "Rosa",
+	ESPSize = 14,
+}
+
+local BRING_TAG = "ToxicWareBring"
+local tweenToken = 0
+local currentSilentTarget = nil
+local SilentAimTargetPos = nil
+local LastSkillPressed = "Z"
+local lastAction = "m1r"
+local heldSkills = {}
+local selectedPlayerObj = nil
+
+local HL_COLORS = {
+	Rosa = Color3.fromRGB(255, 110, 140),
+	Azul = Color3.fromRGB(80, 140, 255),
+	Verde = Color3.fromRGB(40, 214, 150),
+	Roxo = Color3.fromRGB(180, 110, 255),
+}
+
+local ISLAND_CF = {
+	["Starter Island"] = CFrame.new(1071, 16, 1426),
+	["Marine Starter"] = CFrame.new(-2600, 7, 2045),
+	["Jungle"] = CFrame.new(-1614, 37, 149),
+	["Pirate Village"] = CFrame.new(-1122, 5, 3856),
+	["Desert"] = CFrame.new(1094, 6, 4194),
+	["Middle Town"] = CFrame.new(-655, 8, 1587),
+	["Frozen Village"] = CFrame.new(1198, 27, -1215),
+	["Marine Fortress"] = CFrame.new(-4811, 21, 4382),
+	["Skylands"] = CFrame.new(-4970, 718, -2622),
+	["Upper Skylands"] = CFrame.new(-4813, 1211, -2460),
+	["Prison"] = CFrame.new(4855, 6, 734),
+	["Colosseum"] = CFrame.new(-1428, 8, -3014),
+	["Magma Village"] = CFrame.new(-5231, 9, 8467),
+	["Underwater City"] = CFrame.new(61164, 12, 1819),
+	["Fountain City"] = CFrame.new(5132, 5, 4044),
+	["Kingdom of Rose"] = CFrame.new(-394, 73, 283),
+	["Cafe"] = CFrame.new(-380, 73, 298),
+	["Green Zone"] = CFrame.new(-2448, 73, -3210),
+	["Graveyard"] = CFrame.new(-5473, 49, -719),
+	["Snow Mountain"] = CFrame.new(639, 402, -5373),
+	["Hot and Cold"] = CFrame.new(-5897, 16, -5096),
+	["Cursed Ship"] = CFrame.new(923, 126, 32853),
+	["Ice Castle"] = CFrame.new(6149, 295, -6708),
+	["Forgotten Island"] = CFrame.new(-3050, 239, -10178),
+	["Dark Arena"] = CFrame.new(3493, 13, -3397),
+	["Port Town"] = CFrame.new(-290, 44, 5452),
+	["Hydra Island"] = CFrame.new(5225, 604, 345),
+	["Great Tree"] = CFrame.new(2175, 27, -6994),
+	["Floating Turtle"] = CFrame.new(-10012, 332, -8326),
+	["Castle on the Sea"] = CFrame.new(-5073, 315, -3152),
+	["Haunted Castle"] = CFrame.new(-9517, 142, 5537),
+	["Sea of Treats"] = CFrame.new(-2122, 38, -12410),
+	["Tiki Outpost"] = CFrame.new(-16269, 123, 912),
+}
+
+local SafeZones = {
+	World1 = {
+		{ pos = Vector3.new(-3000, 250, 2057), radius = 700 },
+		{ pos = Vector3.new(1101, 16, 1446), radius = 400 },
+	},
+	World2 = {
+		{ pos = Vector3.new(-12, 29, 2840), radius = 200 },
+		{ pos = Vector3.new(-376, 149, 307), radius = 150 },
+	},
+	World3 = {
+		{ pos = Vector3.new(-338, 21, 5539), radius = 200 },
+		{ pos = Vector3.new(-12550, 337, -7506), radius = 400 },
+		{ pos = Vector3.new(-5046, 315, -2993), radius = 300 },
+	},
+}
+
+local function getMovePart()
+	if humanoid and humanoid.SeatPart then
+		local seat = humanoid.SeatPart
+		local model = seat:FindFirstAncestorOfClass("Model")
+		if model then
+			return model.PrimaryPart or model:FindFirstChild("HumanoidRootPart") or seat
+		end
+		return seat
+	end
+	return root
+end
+
+local function clearVel(part)
+	if not part then return end
+	pcall(function()
+		part.AssemblyLinearVelocity = Vector3.zero
+		part.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
+local function tpBypass(cf)
+	local part = getMovePart()
+	if not part then return end
+	part.CFrame = cf
+	clearVel(part)
+end
+
+local function tpTween(goalCF, speed, height)
+	local part = getMovePart()
+	if not part or not humanoid or humanoid.Health <= 0 then return end
+	local goal = goalCF * CFrame.new(0, height or 0, 0)
+	local start = part.CFrame
+	local dist = (goal.Position - start.Position).Magnitude
+	if dist < 8 then part.CFrame = goal; clearVel(part); return end
+	tweenToken += 1
+	local my = tweenToken
+	speed = math.clamp(speed or 300, 50, 5000)
+	task.spawn(function()
+		local t0, traveled = tick(), 0
+		while my == tweenToken and part.Parent and humanoid and humanoid.Health > 0 do
+			local now = tick()
+			traveled += speed * (now - t0)
+			local a = math.clamp(traveled / dist, 0, 1)
+			local cf = start:Lerp(goal, a)
+			if cf.Y < -30 then cf = CFrame.new(cf.X, 20, cf.Z) end
+			part.CFrame = cf
+			clearVel(part)
+			if a >= 1 then break end
+			t0 = now
+			RunService.Heartbeat:Wait()
+		end
+	end)
+end
+
+local function resolveSelectedPlayer()
+	if selectedPlayerObj and selectedPlayerObj.Parent then return selectedPlayerObj end
+	if G.SelectedPlayerName then
+		local p = Players:FindFirstChild(G.SelectedPlayerName)
+		if p then selectedPlayerObj = p; return p end
+	end
+	if G.SelectedPlayerDisplay then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p.DisplayName == G.SelectedPlayerDisplay or p.Name == G.SelectedPlayerDisplay then
+				selectedPlayerObj = p
+				G.SelectedPlayerName = p.Name
+				return p
+			end
+		end
+	end
+	return nil
+end
+
+-- TP loop
+task.spawn(function()
+	while true do
+		local plr = resolveSelectedPlayer()
+		if G.ViewPlayer and plr and plr.Character then
+			pcall(function() Camera.CameraSubject = plr.Character:FindFirstChildOfClass("Humanoid") or humanoid end)
+		elseif Camera.CameraSubject ~= humanoid and humanoid then
+			pcall(function() Camera.CameraSubject = humanoid end)
+		end
+
+		if G.TPBypass and plr and plr.Character then
+			local r = plr.Character:FindFirstChild("HumanoidRootPart")
+			if r then
+				local offset = CFrame.new(0, G.Height, G.PlayerDist)
+				tpBypass(r.CFrame * offset)
+			end
+			task.wait(0.04)
+		elseif G.TPTweenPlayer and plr and plr.Character then
+			local r = plr.Character:FindFirstChild("HumanoidRootPart")
+			if r and root then
+				local goal = r.CFrame * CFrame.new(0, 0, G.PlayerDist)
+				if (root.Position - goal.Position).Magnitude > 10 then
+					tpTween(goal, G.TweenSpeed, G.Height)
+				else
+					tpBypass(goal * CFrame.new(0, G.Height, 0))
+				end
+			end
+			task.wait(0.15)
+		elseif G.TPTweenIsland and G.SelectedIsland and ISLAND_CF[G.SelectedIsland] then
+			local cf = ISLAND_CF[G.SelectedIsland]
+			if root and (root.Position - cf.Position).Magnitude > 15 then
+				tpTween(cf, G.TweenSpeed, G.Height)
+			end
+			task.wait(0.2)
+		else
+			task.wait(0.1)
+		end
+
+		if G.SpinPlayer and root then
+			root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(G.SpinValue), 0)
+		end
+	end
+end)
+
+---------------------------------------------------------------- SILENT AIM (RJR-style options)
+local function IsInSafeZone(plr)
+	if plr:GetAttribute("SafeZone") or plr:GetAttribute("InSafeZone") then return true end
+	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	local zones = (World1 and SafeZones.World1) or (World2 and SafeZones.World2) or (World3 and SafeZones.World3)
+	if not zones then return false end
+	for _, z in ipairs(zones) do
+		if (hrp.Position - z.pos).Magnitude <= z.radius then return true end
+	end
+	return false
+end
+
+local allyFrame, allyCheckAt = nil, 0
+local function GetAllyFrame()
+	if allyFrame and allyFrame.Parent then return allyFrame end
+	if os.clock() - allyCheckAt < 1 then return nil end
+	allyCheckAt = os.clock()
+	local pg = player:FindFirstChild("PlayerGui")
+	local f = pg and pg:FindFirstChild("Main")
+	f = f and f:FindFirstChild("Allies")
+	f = f and f:FindFirstChild("Container")
+	f = f and f:FindFirstChild("Allies")
+	f = f and f:FindFirstChild("ScrollingFrame")
+	f = f and f:FindFirstChild("Frame")
+	allyFrame = f
+	return f
+end
+
+local function IsEnemy(plr)
+	if not plr or plr == player then return false end
+	local frame = GetAllyFrame()
+	if frame and frame:FindFirstChild(plr.Name) then return false end
+	if player.Team and plr.Team and player.Team.Name == "Marines" and plr.Team.Name == "Marines" then
+		return false
+	end
+	return true
+end
+
+local function PlayerPasses(plr)
+	if plr == player then return false end
+	if G.TeamCheck and not IsEnemy(plr) then return false end
+	if G.ExcludePvP and plr:GetAttribute("PvpDisabled") == true then return false end
+	if G.ExcludeSafe and IsInSafeZone(plr) then return false end
+	return true
+end
+
+local function IsAlive(char)
+	local h = char and char:FindFirstChildOfClass("Humanoid")
+	return h and h.Health > 0
+end
+
+local function GetAimPart(char)
+	return char:FindFirstChild(G.TargetPart) or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function OnScreen(part)
+	local _, ok = Camera:WorldToViewportPoint(part.Position)
+	return ok
+end
+
+local function AimOrigin()
+	local vs = Camera.ViewportSize
+	local p = UIS:GetMouseLocation()
+	if p.X <= 0 or p.Y <= 0 then return Vector2.new(vs.X/2, vs.Y/2) end
+	return p
+end
+
+local function FindSilentTarget()
+	local method = G.SilentMethod
+	local allow360 = G.Aim360
+
+	if method == "Selected Player" then
+		if not G.TargetPlayers then return nil end
+		local plr = resolveSelectedPlayer()
+		if not plr or not PlayerPasses(plr) or not IsAlive(plr.Character) then return nil end
+		local part = GetAimPart(plr.Character)
+		if part and not allow360 and not OnScreen(part) then return nil end
+		return part
+	end
+
+	if method == "Closest Player" then
+		if not root then return nil end
+		local best, bd = nil, math.huge
+		local function consider(char)
+			if not IsAlive(char) then return end
+			local part = GetAimPart(char)
+			if not part then return end
+			if not allow360 and not OnScreen(part) then return end
+			local d = (part.Position - root.Position).Magnitude
+			if d < bd then best, bd = part, d end
+		end
+		if G.TargetPlayers then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if PlayerPasses(p) then consider(p.Character) end
+			end
+		end
+		if G.TargetNPCs then
+			local en = Workspace:FindFirstChild("Enemies")
+			if en then for _, e in ipairs(en:GetChildren()) do consider(e) end end
+		end
+		return best
+	end
+
+	-- Closest Mouse
+	local origin = AimOrigin()
+	local best, bd = nil, math.huge
+	local function consider(char)
+		if not IsAlive(char) then return end
+		local part = GetAimPart(char)
+		if not part then return end
+		local pos, on = Camera:WorldToViewportPoint(part.Position)
+		if on then
+			local d = (Vector2.new(pos.X, pos.Y) - origin).Magnitude
+			if d <= G.FOV and d < bd then best, bd = part, d end
+		elseif allow360 and root then
+			local d = (part.Position - root.Position).Magnitude
+			if d < bd then best, bd = part, d end
+		end
+	end
+	if G.TargetPlayers then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if PlayerPasses(p) then consider(p.Character) end
+		end
+	end
+	if G.TargetNPCs then
+		local en = Workspace:FindFirstChild("Enemies")
+		if en then for _, e in ipairs(en:GetChildren()) do consider(e) end end
+	end
+	return best
+end
+
+local predictSamples, predictRootRef = {}, nil
+local function PredictedPos(target)
+	local pos = target.Position
+	local r = target.Parent and target.Parent:FindFirstChild("HumanoidRootPart") or target
+	local now = os.clock()
+	if r ~= predictRootRef then predictRootRef = r; table.clear(predictSamples) end
+	predictSamples[#predictSamples + 1] = { t = now, p = r.Position }
+	while #predictSamples > 2 and now - predictSamples[1].t > 0.2 do table.remove(predictSamples, 1) end
+	local first = predictSamples[1]
+	local dt = now - first.t
+	if dt < 0.05 then return pos end
+	local vel = (r.Position - first.p) / dt
+	if vel.Magnitude < 1 then return pos end
+	local dist = root and (pos - root.Position).Magnitude or 0
+	local lead = math.min(0.1 + player:GetNetworkPing() + dist / 800, 0.55)
+	return pos + vel * lead
+end
+
+local SKILL_KEYS = {
+	[Enum.KeyCode.Z] = "Z", [Enum.KeyCode.X] = "X", [Enum.KeyCode.C] = "C",
+	[Enum.KeyCode.V] = "V", [Enum.KeyCode.F] = "F",
+}
+
+local function IsAimEnabled()
+	if lastAction == "m1r" then return G.M1RAimbot end
+	if lastAction == "skill" then
+		if not G.SkillAimbot then return false end
+		return G.AimbotSkills[LastSkillPressed] == true
+	end
+	return false
+end
+
+local fovCircle, aimLine
+pcall(function()
+	fovCircle = Drawing.new("Circle")
+	fovCircle.Visible = false
+	fovCircle.Color = Color3.fromRGB(255, 50, 50)
+	fovCircle.Thickness = 2
+	fovCircle.Filled = false
+	aimLine = Drawing.new("Line")
+	aimLine.Thickness = 1.5
+	aimLine.Color = Color3.fromRGB(255, 50, 50)
+	aimLine.Visible = false
+end)
+
+RunService.RenderStepped:Connect(function()
+	local enabled = G.M1RAimbot or G.SkillAimbot
+	local target = enabled and FindSilentTarget() or nil
+	currentSilentTarget = target
+	if target and IsAimEnabled() then
+		SilentAimTargetPos = (G.AimPredict and lastAction == "skill") and PredictedPos(target) or target.Position
+	else
+		SilentAimTargetPos = nil
+	end
+	if fovCircle then
+		fovCircle.Visible = G.ShowFOV and enabled
+		if fovCircle.Visible then
+			fovCircle.Position = AimOrigin()
+			fovCircle.Radius = G.FOV
+		end
+	end
+	if aimLine then
+		if G.ShowLockLine and target and root and enabled then
+			local a = Camera:WorldToViewportPoint(root.Position)
+			local b = Camera:WorldToViewportPoint(target.Position)
+			aimLine.From = Vector2.new(a.X, a.Y)
+			aimLine.To = Vector2.new(b.X, b.Y)
+			aimLine.Visible = true
+		else
+			aimLine.Visible = false
+		end
+	end
+end)
+
+pcall(function()
+	local mt = getrawmetatable(game)
+	local old = mt.__namecall
+	setreadonly(mt, false)
+	mt.__namecall = newcclosure(function(self, ...)
+		local method = getnamecallmethod()
+		if (method == "FireServer" or method == "InvokeServer") and SilentAimTargetPos and IsAimEnabled() then
+			local args = {...}
+			local changed = false
+			for i, v in pairs(args) do
+				if typeof(v) == "Vector3" then
+					args[i] = SilentAimTargetPos
+					changed = true
+				end
+			end
+			if changed then return old(self, unpack(args)) end
+		end
+		return old(self, ...)
+	end)
+	setreadonly(mt, true)
+end)
+
+pcall(function()
+	local mouse = player:GetMouse()
+	local oldIndex
+	oldIndex = hookmetamethod(game, "__index", function(self, key)
+		if self == mouse and SilentAimTargetPos and IsAimEnabled() and currentSilentTarget then
+			if key == "Hit" then return CFrame.new(SilentAimTargetPos) end
+			if key == "Target" then return currentSilentTarget end
+		end
+		return oldIndex(self, key)
+	end)
+end)
+
+---------------------------------------------------------------- COMBAT
+local function registerHit(model, r)
+	if not Net or not model or not r then return end
+	local RA = Net:FindFirstChild("RE/RegisterAttack")
+	local RH = Net:FindFirstChild("RE/RegisterHit")
+	if RA then pcall(function() RA:FireServer(0.1) end) end
+	if RH then pcall(function() RH:FireServer(model:FindFirstChild("Head") or r, {{model, r}}) end) end
+end
+
+task.spawn(function()
+	while true do
+		if (G.FastAttack or G.FastAttackMob or G.FastAttackPlayer) and root then
+			if G.FastAttack or G.FastAttackMob then
+				local en = Workspace:FindFirstChild("Enemies")
+				if en then
+					for _, e in ipairs(en:GetChildren()) do
+						local h, r = e:FindFirstChildOfClass("Humanoid"), e:FindFirstChild("HumanoidRootPart")
+						if h and h.Health > 0 and r and (r.Position - root.Position).Magnitude <= 2000 then
+							registerHit(e, r)
+						end
+					end
+				end
+			end
+			if G.FastAttack or G.FastAttackPlayer then
+				for _, plr in ipairs(Players:GetPlayers()) do
+					if PlayerPasses(plr) and plr.Character then
+						local h = plr.Character:FindFirstChildOfClass("Humanoid")
+						local r = plr.Character:FindFirstChild("HumanoidRootPart")
+						if h and h.Health > 0 and r and (r.Position - root.Position).Magnitude <= 2000 then
+							registerHit(plr.Character, r)
+						end
+					end
+				end
+			end
+			RunService.Heartbeat:Wait()
+		else
+			task.wait(0.1)
+		end
+	end
+end)
+
+local function equippedFruit()
+	if not character then return nil end
+	for _, t in ipairs(character:GetChildren()) do
+		if t:IsA("Tool") and tostring(t.ToolTip) == "Blox Fruit" then return t end
+	end
+end
+
+local function fireFruit(voidMode)
+	local tool = equippedFruit()
+	if not tool then return end
+	local remote = tool:FindFirstChild("LeftClickRemote")
+	local dir = voidMode and Vector3.new(0, -500, 0) or (SilentAimTargetPos or (root and root.Position) or Vector3.zero)
+	if remote then
+		pcall(function() remote:FireServer(dir, 1) end)
+		pcall(function() remote:FireServer(voidMode and Vector3.new(9e4, -9e4, 9e4) or dir, 1, true) end)
+	end
+	pcall(function() tool:Activate() end)
+end
+
+-- M1 Gun (Dragon validator pattern)
+local ShootGunEvent, Validator2, ShootFunction
+local V_Idx = { v26 = 12, v22 = 13, v25 = 14, v21 = 15, v23 = 16, v24 = 17, v27 = 18 }
+local getupval = debug.getupvalue or getupvalue
+local setupval = debug.setupvalue or setupvalue
+local getupvals = debug.getupvalues or getupvalues
+pcall(function()
+	if Net then ShootGunEvent = Net:FindFirstChild("RE/ShootGunEvent") end
+	if Remotes then Validator2 = Remotes:FindFirstChild("Validator2") end
+end)
+local function InitDragon()
+	local ok, result = pcall(function()
+		return require(ReplicatedStorage:WaitForChild("Controllers"):WaitForChild("CombatController"))
+	end)
+	if ok and type(result) == "table" and result.Attack then
+		ShootFunction = getupval(result.Attack, 9)
+	end
+end
+local function NextValidator()
+	if not ShootFunction then InitDragon() end
+	if not ShootFunction then return 0, 0 end
+	local upvals = getupvals(ShootFunction)
+	if not upvals then return 0, 0 end
+	if upvals[V_Idx.v21] ~= 727595 then
+		for i, v in pairs(upvals) do
+			if v == 727595 then
+				local o = i - 15
+				V_Idx.v21 = i; V_Idx.v22 = 13+o; V_Idx.v23 = 16+o
+				V_Idx.v24 = 17+o; V_Idx.v26 = 12+o; V_Idx.v25 = 14+o; V_Idx.v27 = 18+o
+				break
+			end
+		end
+	end
+	local v1 = getupval(ShootFunction, V_Idx.v21)
+	local v2 = getupval(ShootFunction, V_Idx.v22)
+	local v3 = getupval(ShootFunction, V_Idx.v23)
+	local v4 = getupval(ShootFunction, V_Idx.v24)
+	local v5 = getupval(ShootFunction, V_Idx.v25)
+	local v6 = getupval(ShootFunction, V_Idx.v26)
+	local v7 = getupval(ShootFunction, V_Idx.v27)
+	if not (v1 and v2 and v3 and v4 and v5 and v6 and v7) then return 0, 0 end
+	local v8 = v6 * v2
+	local v9 = (v5 * v2 + v6 * v1) % v3
+	v9 = (v9 * v3 + v8) % v4
+	v5 = math.floor(v9 / v3)
+	v6 = v9 - v5 * v3
+	v7 = v7 + 1
+	setupval(ShootFunction, V_Idx.v25, v5)
+	setupval(ShootFunction, V_Idx.v26, v6)
+	setupval(ShootFunction, V_Idx.v27, v7)
+	return math.floor(v9 / v4 * 16777215), v7
+end
+
+task.spawn(function()
+	while true do
+		task.wait(0.08)
+		if G.M1Fruit then pcall(function() fireFruit(false) end) end
+		if G.M1Void then pcall(function() fireFruit(true) end) end
+		if G.M1Gun then
+			pcall(function()
+				if not character then return end
+				local tool = character:FindFirstChildOfClass("Tool")
+				if not tool or tool.ToolTip ~= "Gun" then return end
+				local pos = SilentAimTargetPos or (root and root.Position + root.CFrame.LookVector * 80) or Vector3.zero
+				local code, count = NextValidator()
+				if Validator2 and code ~= 0 then Validator2:FireServer(code, count) end
+				tool:SetAttribute("LocalOverheat", 0)
+				if ShootGunEvent then ShootGunEvent:FireServer(pos, { root }) end
+				if tool:FindFirstChild("RemoteEvent") then tool.RemoteEvent:FireServer("TAP", pos) end
+				tool:Activate()
+			end)
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if G.BringMob and root then
+			local en = Workspace:FindFirstChild("Enemies")
+			if en then
+				pcall(function() sethiddenproperty(player, "SimulationRadius", 900) end)
+				for _, e in ipairs(en:GetChildren()) do
+					local r = e:FindFirstChild("HumanoidRootPart")
+					local h = e:FindFirstChildOfClass("Humanoid")
+					if r and h and h.Health > 0 and (r.Position - root.Position).Magnitude <= G.BringRange then
+						if not CollectionService:HasTag(e, BRING_TAG) then CollectionService:AddTag(e, BRING_TAG) end
+						r.CFrame = root.CFrame * CFrame.new(0, -3.2, 0)
+						r.AssemblyLinearVelocity = Vector3.zero
+						for _, p in ipairs(e:GetChildren()) do
+							if p:IsA("BasePart") then p.CanCollide = false end
+						end
+					end
+				end
+			end
+			task.wait(0.06)
+		else
+			task.wait(0.2)
+		end
+	end
+end)
+
+---------------------------------------------------------------- HITBOX
+local origSizes = setmetatable({}, { __mode = "k" })
+local function restoreHitboxes()
+	for part, sz in pairs(origSizes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = sz
+				part.Transparency = part:GetAttribute("TWOldT") or 0
+				part.CanCollide = false
+			end)
+		end
+	end
+	origSizes = setmetatable({}, { __mode = "k" })
+end
+
+local function bumpHitbox(part)
+	if not part or not part:IsA("BasePart") then return end
+	if origSizes[part] == nil then
+		origSizes[part] = part.Size
+		part:SetAttribute("TWOldT", part.Transparency)
+	end
+	local s = math.clamp(G.HitboxSize, 1, 75)
+	part.Size = Vector3.new(s, s, s)
+	part.CanCollide = false
+	part.Transparency = G.HitboxVisible and 0.55 or 1
+	part.Color = G.HitboxColor
+	part.Material = Enum.Material.ForceField
+end
+
+task.spawn(function()
+	while true do
+		if G.HitboxOn then
+			if G.HitboxMobs then
+				local en = Workspace:FindFirstChild("Enemies")
+				if en then
+					for _, m in ipairs(en:GetChildren()) do
+						local h = m:FindFirstChildOfClass("Humanoid")
+						if h and h.Health > 0 then bumpHitbox(m:FindFirstChild("HumanoidRootPart")) end
+					end
+				end
+			end
+			if G.HitboxPlayers then
+				for _, plr in ipairs(Players:GetPlayers()) do
+					if plr ~= player and plr.Character and PlayerPasses(plr) then
+						local h = plr.Character:FindFirstChildOfClass("Humanoid")
+						if h and h.Health > 0 then bumpHitbox(plr.Character:FindFirstChild("HumanoidRootPart")) end
+					end
+				end
+			end
+			task.wait(0.25)
+		else
+			restoreHitboxes()
+			task.wait(0.3)
+		end
+	end
+end)
+
+---------------------------------------------------------------- ESP
+local espFolder = Instance.new("Folder")
+espFolder.Name = "ToxicWareESP"
+pcall(function()
+	espFolder.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not espFolder.Parent then espFolder.Parent = playerGui end
+
+local function wipeESP()
+	espFolder:ClearAllChildren()
+end
+
+local function makeESP(plr)
+	if plr == player or not plr.Character then return end
+	local head = plr.Character:FindFirstChild("Head")
+	local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+	local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+	if not head or not hum then return end
+	local old = espFolder:FindFirstChild(plr.Name)
+	if old then old:Destroy() end
+
+	local teamColor = Color3.fromRGB(255, 90, 90)
+	if plr.Team and plr.Team.Name == "Marines" then teamColor = Color3.fromRGB(80, 160, 255) end
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = plr.Name
+	bb.Adornee = head
+	bb.Size = UDim2.fromOffset(220, 80)
+	bb.StudsOffset = Vector3.new(0, 3.2, 0)
+	bb.AlwaysOnTop = true
+	bb.Parent = espFolder
+
+	local text = Instance.new("TextLabel")
+	text.Size = UDim2.fromScale(1, 1)
+	text.BackgroundTransparency = 1
+	text.TextSize = G.ESPSize
+	text.Font = Enum.Font.GothamBold
+	text.TextStrokeTransparency = 0.25
+	text.TextColor3 = teamColor
+	text.RichText = true
+	text.Parent = bb
+
+	local level, bounty, fruit = "?", "?", "?"
+	pcall(function()
+		local data = plr:FindFirstChild("Data")
+		if data then
+			if data:FindFirstChild("Level") then level = tostring(data.Level.Value) end
+			if data:FindFirstChild("Bounty") then bounty = tostring(data.Bounty.Value) end
+			if data:FindFirstChild("DevilFruit") then fruit = tostring(data.DevilFruit.Value) end
+		end
+	end)
+
+	local dist = "?"
+	if root and hrp then dist = tostring(math.floor((hrp.Position - root.Position).Magnitude)) .. "m" end
+
+	local lines = {}
+	if G.ESPName then table.insert(lines, plr.DisplayName) end
+	if G.ESPLevel then table.insert(lines, "Lv." .. level) end
+	if G.ESPBounty then table.insert(lines, "B " .. bounty) end
+	if G.ESPFruit then table.insert(lines, "Fruit: " .. fruit) end
+	if G.ESPDist then table.insert(lines, dist) end
+	if G.ESPHP then table.insert(lines, math.floor(hum.Health) .. "/" .. math.floor(hum.MaxHealth)) end
+	text.Text = table.concat(lines, " | ")
+
+	if G.ESPHighlight then
+		local hl = Instance.new("Highlight")
+		hl.Adornee = plr.Character
+		hl.FillColor = HL_COLORS[G.ESPColor] or teamColor
+		hl.OutlineColor = Color3.new(1, 1, 1)
+		hl.FillTransparency = 0.55
+		hl.Parent = bb
+	end
+end
+
+task.spawn(function()
+	while true do
+		if G.ESPOn then
+			for _, p in ipairs(Players:GetPlayers()) do
+				pcall(function() makeESP(p) end)
+			end
+			task.wait(0.2)
+		else
+			wipeESP()
+			task.wait(0.3)
+		end
+	end
+end)
+
+player.Idled:Connect(function()
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
+end)
+
+---------------------------------------------------------------- UI (Toxic Ware)
+local rgb = Color3.fromRGB
+local WHITE = Color3.new(1, 1, 1)
+local THEMES = {
+	dark = { bg = rgb(14, 14, 17), card = rgb(24, 24, 29), side = rgb(19, 19, 23), field = rgb(36, 36, 43),
+		line = rgb(52, 52, 60), off = rgb(62, 62, 72), text = rgb(236, 236, 240), dim = rgb(146, 146, 158),
+		accent = rgb(222, 224, 232), onAccent = rgb(12, 12, 15) },
+	light = { bg = rgb(246, 246, 248), card = rgb(253, 253, 254), side = rgb(234, 234, 238), field = rgb(226, 226, 232),
+		line = rgb(208, 208, 216), off = rgb(190, 190, 200), text = rgb(24, 24, 30), dim = rgb(108, 108, 120),
+		accent = rgb(36, 36, 44), onAccent = rgb(250, 250, 251) },
+}
+local C = {}
+for k, v in pairs(THEMES.dark) do C[k] = v end
+
+local painters, bindings, connections, features = {}, {}, {}, {}
+local ready, notifyOn = false, true
+local refreshList = function() end
+
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+local function themed(fn) table.insert(painters, fn) fn() end
+local function repaint() for _, fn in ipairs(painters) do fn() end end
+local function applyTheme(light)
+	for k, v in pairs(light and THEMES.light or THEMES.dark) do C[k] = v end
+	for i = #bindings, 1, -1 do
+		local b = bindings[i]
+		if b[1].Parent then b[1][b[2]] = C[b[3]] else table.remove(bindings, i) end
+	end
+	repaint()
+end
+
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
+		if typeof(v) == "Color3" then
+			for role, color in pairs(C) do
+				if v == color then table.insert(bindings, { o, k, role }) break end
+			end
+		end
+	end
+	o.Parent = parent
+	return o
+end
+local function round(o, r)
+	local c = o:FindFirstChildOfClass("UICorner") or new("UICorner", {}, o)
+	c.CornerRadius = UDim.new(0, r)
+end
+local function stroke(o, color, t)
+	return new("UIStroke", { Color = color or C.line, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+end
+local function tween(o, t, props, style)
+	local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint), props)
+	tw:Play()
+	return tw
+end
+local function frame(parent, props, radius)
+	props.BorderSizePixel = 0
+	local f = new("Frame", props, parent)
+	if radius then round(f, radius) end
+	return f
+end
+local function label(parent, text, props)
+	local p = { BackgroundTransparency = 1, Text = text, TextSize = 12, TextColor3 = C.text,
+		Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left }
+	for k, v in pairs(props or {}) do p[k] = v end
+	return new("TextLabel", p, parent)
+end
+local function button(parent, text, props, radius)
+	local p = { Text = text, AutoButtonColor = false, BorderSizePixel = 0, BackgroundColor3 = C.field,
+		TextColor3 = C.text, TextSize = 12, Font = Enum.Font.GothamMedium }
+	for k, v in pairs(props or {}) do p[k] = v end
+	local b = new("TextButton", p, parent)
+	round(b, radius or 12)
+	return b
+end
+
+local dragging
+local function isPress(i)
+	return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+end
+connect(UIS.InputChanged, function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		dragging(i.Position)
+	end
+end)
+connect(UIS.InputEnded, function(i)
+	if isPress(i) then dragging = nil end
+end)
+local function drag(handle, move, began)
+	connect(handle.InputBegan, function(i)
+		if not isPress(i) then return end
+		local start = i.Position
+		if began then began(start) end
+		dragging = function(pos) move(pos, pos - start) end
+	end)
+end
+local function movable(handle, target)
+	local origin, moved, touched
+	drag(handle, function(_, d)
+		if d.Magnitude > 6 then moved, touched = true, true end
+		if moved then
+			target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + d.X, origin.Y.Scale, origin.Y.Offset + d.Y)
+		end
+	end, function()
+		origin, moved = target.Position, false
+	end)
+	return function() return moved end, function() return touched end
+end
+
+local gui = new("ScreenGui", { Name = "ToxicWareUI", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, playerGui)
+
+local holder = frame(gui, { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -10, 1, -10),
+	Size = UDim2.fromOffset(220, 260), BackgroundTransparency = 1, ZIndex = 20 })
+new("UIListLayout", { VerticalAlignment = Enum.VerticalAlignment.Bottom, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+local noteCount = 0
+local function notify(text)
+	if not (notifyOn and ready) then return end
+	noteCount = noteCount + 1
+	local slot = frame(holder, { Size = UDim2.fromOffset(220, 34), BackgroundTransparency = 1, LayoutOrder = noteCount })
+	local card = frame(slot, { Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(240, 0), BackgroundColor3 = C.card }, 14)
+	stroke(card)
+	frame(card, { Position = UDim2.fromOffset(12, 13), Size = UDim2.fromOffset(8, 8), BackgroundColor3 = C.accent }, 4)
+	label(card, text, { Position = UDim2.fromOffset(28, 0), Size = UDim2.new(1, -36, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd })
+	tween(card, 0.35, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+	task.delay(2.5, function() slot:Destroy() end)
+end
+
+local W, H = 640, 390
+local main = frame(gui, { Size = UDim2.fromOffset(W, H), AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 40, 0.5, 0), BackgroundColor3 = C.bg, Active = true }, 24)
+stroke(main, C.line, 1.5)
+local uiScale = new("UIScale", { Scale = 0.001 }, main)
+local userScale, open = 1, true
+local function fitScale()
+	local cam = workspace.CurrentCamera
+	if not cam then return userScale end
+	local v = cam.ViewportSize
+	return math.min(userScale, (v.X - 12) / W, (v.Y - 60) / H)
+end
+
+local side = frame(main, { Position = UDim2.fromOffset(8, 8), Size = UDim2.fromOffset(114, 374), BackgroundColor3 = C.side }, 18)
+label(side, "TOXIC WARE", { Position = UDim2.fromOffset(0, 10), Size = UDim2.new(1, 0, 0, 24), TextSize = 13, Font = Enum.Font.GothamBlack, TextXAlignment = Enum.TextXAlignment.Center })
+local thumb = new("ImageLabel", { Position = UDim2.new(0.5, -20, 1, -64), Size = UDim2.fromOffset(40, 40), BackgroundColor3 = C.field }, side)
+round(thumb, 20)
+stroke(thumb, C.accent, 2)
+label(side, player.DisplayName, { Position = UDim2.new(0, 6, 1, -22), Size = UDim2.new(1, -12, 0, 18), TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd })
+task.spawn(function()
+	local ok, img = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+	if ok then thumb.Image = img end
+end)
+
+local top = frame(main, { Position = UDim2.fromOffset(130, 8), Size = UDim2.fromOffset(502, 36), BackgroundTransparency = 1, Active = true })
+local title = label(top, "", { Position = UDim2.fromOffset(6, 0), Size = UDim2.fromOffset(200, 36), TextSize = 15, Font = Enum.Font.GothamBold })
+movable(top, main)
+local themeButton = button(top, "Branco", { Position = UDim2.new(1, -104, 0.5, -13), Size = UDim2.fromOffset(66, 26) }, 13)
+local close = button(top, "X", { Position = UDim2.new(1, -30, 0.5, -13), Size = UDim2.fromOffset(26, 26) }, 13)
+local content = frame(main, { Position = UDim2.fromOffset(130, 50), Size = UDim2.fromOffset(502, 332), BackgroundTransparency = 1, ClipsDescendants = true })
+
+local pages, current, tabCount, order = {}, nil, 0, 0
+local function nextOrder() order = order + 1 return order end
+local function openTab(name)
+	current = name
+	title.Text = name
+	for n, p in pairs(pages) do p.root.Visible = n == name end
+	pages[name].root.Position = UDim2.fromOffset(30, 0)
+	tween(pages[name].root, 0.3, { Position = UDim2.fromOffset(0, 0) })
+	repaint()
+end
+
+local function addTab(name)
+	local root = frame(content, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false })
+	local page = { root = root }
+	for i, key in ipairs({ "left", "right" }) do
+		local column = new("ScrollingFrame", { Position = UDim2.fromOffset((i - 1) * 255, 0), Size = UDim2.fromOffset(247, 332),
+			BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 2,
+			CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, root)
+		new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, column)
+		new("UIPadding", { PaddingTop = UDim.new(0, 1), PaddingLeft = UDim.new(0, 1) }, column)
+		page[key] = column
+	end
+	pages[name] = page
+	local b = button(side, name, { Position = UDim2.fromOffset(8, 44 + tabCount * 38), Size = UDim2.fromOffset(98, 32) }, 16)
+	tabCount = tabCount + 1
+	themed(function()
+		b.BackgroundColor3 = current == name and C.accent or C.side
+		b.TextColor3 = current == name and C.onAccent or C.dim
+	end)
+	connect(b.Activated, function() openTab(name) end)
+	return page
+end
+
+local function addCard(column, name, collapsible)
+	local card = frame(column, { Size = UDim2.new(1, -6, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.card, LayoutOrder = nextOrder() }, 18)
+	stroke(card)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, card)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10) }, card)
+	local headProps = { Size = UDim2.new(1, 0, 0, 24), TextSize = 10, Font = Enum.Font.GothamBold, TextColor3 = C.dim,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextOrder() }
+	if not collapsible then
+		label(card, string.upper(name), headProps)
+		return card
+	end
+	headProps.BackgroundTransparency = 1
+	local head = button(card, string.upper(name), headProps)
+	local arrow = label(head, "–", { Size = UDim2.fromScale(1, 1), TextSize = 16, TextXAlignment = Enum.TextXAlignment.Right })
+	local hidden
+	connect(head.Activated, function()
+		if hidden then
+			for child, visible in pairs(hidden) do child.Visible = visible end
+			hidden = nil
+			arrow.Text = "–"
+		else
+			hidden = {}
+			for _, child in ipairs(card:GetChildren()) do
+				if child:IsA("GuiObject") and child ~= head then
+					hidden[child] = child.Visible
+					child.Visible = false
+				end
+			end
+			arrow.Text = "+"
+		end
+	end)
+	return card
+end
+
+local function addToggle(card, text, default, callback, noList, listName)
+	local feature = { name = listName or text, on = default or false, noList = noList }
+	table.insert(features, feature)
+	local row = frame(card, { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, LayoutOrder = nextOrder() })
+	label(row, text, { Size = UDim2.new(1, -44, 1, 0) })
+	local track = button(row, "", { Position = UDim2.new(1, -40, 0.5, -11), Size = UDim2.fromOffset(40, 22) }, 11)
+	local knob = frame(track, { Size = UDim2.fromOffset(18, 18), BackgroundColor3 = C.dim }, 9)
+	local function draw()
+		tween(track, 0.2, { BackgroundColor3 = feature.on and C.accent or C.off })
+		tween(knob, 0.25, { Position = UDim2.fromOffset(feature.on and 20 or 2, 2),
+			BackgroundColor3 = feature.on and C.onAccent or C.text }, Enum.EasingStyle.Back)
+	end
+	themed(draw)
+	local function set(v)
+		feature.on = v
+		draw()
+		refreshList()
+		if callback then callback(v) end
+		notify(feature.name .. (v and ": ativado" or ": desativado"))
+	end
+	connect(track.Activated, function() set(not feature.on) end)
+	if callback then callback(feature.on) end
+	return set, feature
+end
+
+local function addSlider(card, text, min, max, default, callback)
+	label(card, text, { Size = UDim2.new(1, 0, 0, 16), LayoutOrder = nextOrder() })
+	local row = frame(card, { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, LayoutOrder = nextOrder() })
+	local hit = button(row, "", { Size = UDim2.new(1, -44, 1, 0), BackgroundTransparency = 1 })
+	local bar = frame(hit, { Position = UDim2.new(0, 6, 0.5, -3), Size = UDim2.new(1, -12, 0, 6), BackgroundColor3 = C.off }, 3)
+	local fill = frame(bar, { Size = UDim2.fromScale((default - min) / (max - min), 1), BackgroundColor3 = C.accent }, 3)
+	frame(fill, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(12, 12), BackgroundColor3 = C.accent }, 6)
+	local out = label(row, tostring(default), { Position = UDim2.new(1, -40, 0, 0), Size = UDim2.new(0, 40, 1, 0), TextSize = 11, Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Right })
+	local function set(pos)
+		local a = math.clamp((pos.X - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+		local v = math.floor(min + (max - min) * a + 0.5)
+		fill.Size = UDim2.fromScale((v - min) / (max - min), 1)
+		out.Text = tostring(v)
+		if callback then callback(v) end
+	end
+	drag(hit, set, set)
+	if callback then callback(default) end
+end
+
+local function addDropdown(card, text, options, multi, callback)
+	label(card, text, { Size = UDim2.new(1, 0, 0, 16), LayoutOrder = nextOrder() })
+	local chosen = { [options[1]] = true }
+	local head = button(card, "", { Size = UDim2.new(1, 0, 0, 26), TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = nextOrder() }, 13)
+	local drop = frame(card, { Size = UDim2.new(1, 0, 0, #options * 24), BackgroundColor3 = C.side, Visible = false, LayoutOrder = nextOrder() }, 13)
+	local rows = {}
+	local function draw()
+		local names = {}
+		for i, option in ipairs(options) do
+			if chosen[option] then table.insert(names, option) end
+			rows[i].TextColor3 = chosen[option] and C.text or C.dim
+		end
+		head.Text = (#names > 0 and table.concat(names, ", ") or "Nenhum") .. "  v"
+	end
+	for i, option in ipairs(options) do
+		rows[i] = button(drop, option, { Position = UDim2.fromOffset(0, (i - 1) * 24), Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1 })
+		connect(rows[i].Activated, function()
+			if multi then
+				chosen[option] = not chosen[option]
+				if callback then callback(option, chosen) end
+			else
+				chosen = { [option] = true }
+				drop.Visible = false
+				if callback then callback(option) end
+			end
+			draw()
+		end)
+	end
+	themed(draw)
+	connect(head.Activated, function() drop.Visible = not drop.Visible end)
+end
+
+local function addList(card, height)
+	local scroll = new("ScrollingFrame", { Size = UDim2.new(1, 0, 0, height), BackgroundColor3 = C.side, BorderSizePixel = 0,
+		ScrollBarThickness = 2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, LayoutOrder = nextOrder() }, card)
+	round(scroll, 12)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+	local items, selected = {}, nil
+	local onSelect = nil
+	local function draw()
+		for _, child in ipairs(scroll:GetChildren()) do
+			if child:IsA("TextButton") then child:Destroy() end
+		end
+		for i, item in ipairs(items) do
+			local on = item == selected
+			local b = button(scroll, "   " .. item, { Size = UDim2.new(1, -4, 0, 24), LayoutOrder = i, TextXAlignment = Enum.TextXAlignment.Left,
+				BackgroundColor3 = on and C.accent or C.side, TextColor3 = on and C.onAccent or C.text })
+			b.Activated:Connect(function()
+				selected = item
+				draw()
+				if onSelect then onSelect(item) end
+			end)
+		end
+	end
+	themed(draw)
+	return function(newItems)
+		items = newItems
+		draw()
+	end, function(fn) onSelect = fn end
+end
+
+local tp = addTab("TP")
+local combat = addTab("Combat")
+local aim = addTab("Silent Aim")
+local hitboxTab = addTab("Hitbox")
+local espTab = addTab("ESP")
+local misc = addTab("Misc")
+
+---------------------------------------------------------------- TP wired
+local playerCard = addCard(tp.left, "Players", true)
+local setPlayers, setPlayerSelect = addList(playerCard, 130)
+setPlayerSelect(function(display)
+	G.SelectedPlayerDisplay = display
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.DisplayName == display or p.Name == display then
+			selectedPlayerObj = p
+			G.SelectedPlayerName = p.Name
+			break
+		end
+	end
+end)
+local playerActions = addCard(tp.left, "Player")
+addToggle(playerActions, "TP Tween", false, function(v) G.TPTweenPlayer = v if v then G.TPBypass = false end end, false, "TP Tween Player")
+addToggle(playerActions, "TP Bypass", false, function(v) G.TPBypass = v if v then G.TPTweenPlayer = false; tweenToken += 1 end end)
+addToggle(playerActions, "View", false, function(v) G.ViewPlayer = v end)
+
+local function refreshPlayers()
+	local names = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then table.insert(names, p.DisplayName) end
+	end
+	setPlayers(names)
+end
+connect(Players.PlayerAdded, refreshPlayers)
+connect(Players.PlayerRemoving, function() task.defer(refreshPlayers) end)
+refreshPlayers()
+
+local ISLANDS = {
+	["Sea 1"] = { "Starter Island", "Marine Starter", "Jungle", "Pirate Village", "Desert", "Middle Town", "Frozen Village",
+		"Marine Fortress", "Skylands", "Upper Skylands", "Prison", "Colosseum", "Magma Village", "Underwater City", "Fountain City" },
+	["Sea 2"] = { "Kingdom of Rose", "Cafe", "Green Zone", "Graveyard", "Snow Mountain", "Hot and Cold", "Cursed Ship",
+		"Ice Castle", "Forgotten Island", "Dark Arena" },
+	["Sea 3"] = { "Port Town", "Hydra Island", "Great Tree", "Floating Turtle", "Castle on the Sea", "Haunted Castle",
+		"Sea of Treats", "Tiki Outpost" },
+}
+local PLACES = {
+	[2753915549] = "Sea 1", [85211729168715] = "Sea 1",
+	[4442272183] = "Sea 2", [79091703265657] = "Sea 2",
+	[7449423635] = "Sea 3", [100117331123089] = "Sea 3",
+}
+local detected = PLACES[game.PlaceId] or "Sea 1"
+
+local islandCard = addCard(tp.right, "Ilhas e Seas - " .. detected, true)
+local setIslands, setIslandSelect
+addDropdown(islandCard, "Sea", { "Auto", "Sea 1", "Sea 2", "Sea 3" }, false, function(v)
+	setIslands(ISLANDS[v == "Auto" and detected or v])
+end)
+setIslands, setIslandSelect = addList(islandCard, 130)
+setIslandSelect(function(name) G.SelectedIsland = name end)
+setIslands(ISLANDS[detected])
+local islandActions = addCard(tp.right, "Ilha")
+addToggle(islandActions, "TP Tween", false, function(v) G.TPTweenIsland = v end, false, "TP Tween Ilha")
+
+local tweenCard = addCard(tp.right, "Settings")
+addSlider(tweenCard, "Tween", 0, 500, 300, function(v) G.TweenSpeed = v end)
+addSlider(tweenCard, "Height", 0, 100, 20, function(v) G.Height = v end)
+addSlider(tweenCard, "Distância do player", 0, 50, 5, function(v) G.PlayerDist = v end)
+addToggle(tweenCard, "Spin Player", false, function(v) G.SpinPlayer = v end)
+addSlider(tweenCard, "Spin Player Value", 0, 100, 20, function(v) G.SpinValue = v end)
+
+---------------------------------------------------------------- Combat wired
+local attack = addCard(combat.left, "Attack")
+addToggle(attack, "Fast Attack", false, function(v) G.FastAttack = v end)
+addToggle(attack, "Fast Attack Player", false, function(v) G.FastAttackPlayer = v end)
+addToggle(attack, "Fast Attack Mob", false, function(v) G.FastAttackMob = v end)
+addToggle(attack, "M1 Gun", false, function(v) G.M1Gun = v end)
+addToggle(attack, "M1 Fruit", false, function(v) G.M1Fruit = v end)
+addToggle(attack, "M1 Fruit Void", false, function(v) G.M1Void = v end)
+local bring = addCard(combat.right, "Bring")
+addToggle(bring, "Bring Mob", false, function(v) G.BringMob = v end)
+addToggle(bring, "Bring Boat", false, function(v) G.BringBoat = v end)
+addSlider(bring, "Bring Range", 50, 400, 400, function(v) G.BringRange = v end)
+
+---------------------------------------------------------------- Silent Aim wired
+local aimCard = addCard(aim.left, "Aimbot Settings")
+addToggle(aimCard, "M1 R Aimbot", false, function(v) G.M1RAimbot = v end)
+addToggle(aimCard, "Skill Aimbot", false, function(v) G.SkillAimbot = v end)
+addDropdown(aimCard, "Aimbot Skills", { "Z", "X", "C", "V", "F" }, true, function(option, chosen)
+	if chosen then
+		for _, k in ipairs({ "Z", "X", "C", "V", "F" }) do
+			G.AimbotSkills[k] = chosen[k] == true
+		end
+	elseif option then
+		G.AimbotSkills[option] = not G.AimbotSkills[option]
+	end
+end)
+addDropdown(aimCard, "Silent Aim Method", { "Closest Mouse", "Closest Player", "Selected Player" }, false, function(v)
+	G.SilentMethod = v
+end)
+addToggle(aimCard, "360° Aim", false, function(v) G.Aim360 = v end)
+addToggle(aimCard, "Aim Prediction", false, function(v) G.AimPredict = v end)
+addSlider(aimCard, "FOV", 20, 400, 140, function(v) G.FOV = v end)
+addToggle(aimCard, "Show FOV", false, function(v) G.ShowFOV = v end)
+
+local targetCard = addCard(aim.right, "Target")
+addToggle(targetCard, "Target Players", true, function(v) G.TargetPlayers = v end)
+addToggle(targetCard, "Target NPCs", false, function(v) G.TargetNPCs = v end)
+addToggle(targetCard, "Team Check", true, function(v) G.TeamCheck = v end)
+addToggle(targetCard, "Exclude PvP Disabled", true, function(v) G.ExcludePvP = v end)
+addToggle(targetCard, "Exclude Safe Zone", true, function(v) G.ExcludeSafe = v end)
+addToggle(targetCard, "Show Lock Line", false, function(v) G.ShowLockLine = v end)
+addDropdown(targetCard, "Target Part", { "Head", "Torso", "HumanoidRootPart" }, false, function(v) G.TargetPart = v end)
+
+---------------------------------------------------------------- Hitbox wired + preview
+local hit = { on = false, visible = true, size = 10, color = rgb(255, 0, 0) }
+local hitCard = addCard(hitboxTab.left, "Hitbox")
+local previews = {}
+local function makePreview(column)
+	local card = addCard(column, "Preview")
+	local stage = frame(card, { Size = UDim2.new(1, 0, 0, 268), BackgroundColor3 = C.side, ClipsDescendants = true, Active = true, LayoutOrder = nextOrder() }, 16)
+	local view = new("ViewportFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Ambient = rgb(165, 165, 180), LightColor = WHITE }, stage)
+	local p = { stage = stage, world = new("WorldModel", {}, view), camera = new("Camera", { FieldOfView = 30 }, view),
+		yaw = 0, spin = true, center = Vector3.new(), height = 6 }
+	view.CurrentCamera = p.camera
+	drag(stage, function(pos)
+		p.yaw = (pos.X - stage.AbsolutePosition.X) / math.max(1, stage.AbsoluteSize.X) * math.pi * 2 - math.pi
+	end, function() p.spin = false end)
+	table.insert(previews, p)
+	return p
+end
+local hitPreview = makePreview(hitboxTab.right)
+local hitPart = new("Part", { Anchored = true, Material = Enum.Material.SmoothPlastic, Transparency = 1 }, hitPreview.world)
+local hitText = label(hitPreview.stage, "", { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 18), Font = Enum.Font.GothamBold })
+local function drawHit()
+	hitPart.Size = Vector3.new(hit.size, hit.size, hit.size)
+	hitPart.Color = hit.color
+	hitPart.Transparency = (hit.on and hit.visible) and 0.7 or 1
+	hitText.Text = "Tamanho: " .. hit.size .. (hit.on and "" or " (desligada)")
+	G.HitboxOn = hit.on
+	G.HitboxVisible = hit.visible
+	G.HitboxSize = hit.size
+	G.HitboxColor = hit.color
+end
+
+local wheelRow = frame(hitCard, { Size = UDim2.new(1, 0, 0, 114), BackgroundTransparency = 1, LayoutOrder = nextOrder() })
+local wheel = button(wheelRow, "", { Position = UDim2.new(0.5, -55, 0, 2), Size = UDim2.fromOffset(110, 110), BackgroundTransparency = 1 })
+for x = 0, 105, 5 do
+	for y = 0, 105, 5 do
+		local dx, dy = x + 2.5 - 55, y + 2.5 - 55
+		local r = math.sqrt(dx * dx + dy * dy)
+		if r <= 55 then
+			local hue = (math.atan2(dy, dx) / (2 * math.pi)) % 1
+			local cell = Instance.new("Frame")
+			cell.BorderSizePixel = 0
+			cell.Position = UDim2.fromOffset(x, y)
+			cell.Size = UDim2.fromOffset(5, 5)
+			cell.BackgroundColor3 = Color3.fromHSV(hue, r / 55, 1)
+			cell.Parent = wheel
+		end
+	end
+end
+local marker = frame(wheel, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(107, 55), Size = UDim2.fromOffset(10, 10), BackgroundTransparency = 1, ZIndex = 2 }, 5)
+stroke(marker, C.text, 2)
+local function pick(pos)
+	local scale = math.max(0.01, wheel.AbsoluteSize.X / 110)
+	local dx = (pos.X - wheel.AbsolutePosition.X) / scale - 55
+	local dy = (pos.Y - wheel.AbsolutePosition.Y) / scale - 55
+	local angle = math.atan2(dy, dx)
+	local r = math.min(55, math.sqrt(dx * dx + dy * dy))
+	marker.Position = UDim2.fromOffset(55 + math.cos(angle) * r, 55 + math.sin(angle) * r)
+	hit.color = Color3.fromHSV((angle / (2 * math.pi)) % 1, r / 55, 1)
+	drawHit()
+end
+drag(wheel, pick, pick)
+
+local swatches = frame(hitCard, { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = nextOrder() })
+local presets = { rgb(255, 0, 0), rgb(0, 100, 255), rgb(0, 220, 80), rgb(255, 220, 0),
+	rgb(170, 70, 255), rgb(0, 220, 255), WHITE, Color3.new(0, 0, 0) }
+for i, color in ipairs(presets) do
+	local s = button(swatches, "", { Position = UDim2.fromOffset((i - 1) * 27, 2), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = color }, 9)
+	stroke(s)
+	connect(s.Activated, function()
+		hit.color = color
+		drawHit()
+	end)
+end
+addToggle(hitCard, "Hitbox Enable", false, function(v) hit.on = v drawHit() end)
+addSlider(hitCard, "Hitbox Size", 1, 75, 10, function(v) hit.size = v drawHit() end)
+addToggle(hitCard, "Hitbox Visible", true, function(v) hit.visible = v drawHit() end, true)
+
+---------------------------------------------------------------- ESP wired
+local state = { on = false, name = true, level = true, bounty = true, fruit = true, dist = true, hp = true,
+	highlight = false, color = "Rosa", size = 14 }
+local espCard = addCard(espTab.left, "ESP")
+local espPreview = makePreview(espTab.right)
+local espText = label(espPreview.stage, "", { Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 0, 96), Font = Enum.Font.SourceSansBold,
+	TextColor3 = rgb(255, 90, 90), TextStrokeTransparency = 0,
+	TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Bottom })
+
+local function drawEsp()
+	local lines, first, last = {}, {}, {}
+	if state.name then table.insert(first, "[Pirates] " .. player.DisplayName) end
+	if state.level then table.insert(first, "[Lv.100]") end
+	if #first > 0 then table.insert(lines, table.concat(first, " ")) end
+	if state.fruit then table.insert(lines, "Fruit: Exemplo") end
+	if state.bounty then table.insert(lines, "Bounty: 2M") end
+	if state.dist then table.insert(last, "25m") end
+	if state.hp then table.insert(last, "HP 100%") end
+	if #last > 0 then table.insert(lines, table.concat(last, " | ")) end
+	espText.Text = table.concat(lines, "\n")
+	espText.TextSize = state.size
+	espText.Visible = state.on
+	G.ESPOn = state.on
+	G.ESPName = state.name
+	G.ESPLevel = state.level
+	G.ESPBounty = state.bounty
+	G.ESPFruit = state.fruit
+	G.ESPDist = state.dist
+	G.ESPHP = state.hp
+	G.ESPHighlight = state.highlight
+	G.ESPColor = state.color
+	G.ESPSize = state.size
+	if not state.on then wipeESP() end
+	if not espPreview.model then return end
+	local lit = state.on and state.highlight
+	for part, info in pairs(espPreview.original or {}) do
+		part.Color = lit and HL_COLORS[state.color] or info.color
+		part.Material = lit and Enum.Material.Neon or info.material
+	end
+end
+local function espToggle(text, key)
+	addToggle(espCard, text, state[key], function(v) state[key] = v drawEsp() end, key ~= "on")
+end
+espToggle("ESP Toggle", "on")
+espToggle("Show Player Name", "name")
+espToggle("Show Player Level", "level")
+espToggle("Show Bounty", "bounty")
+espToggle("Show Devil Fruit", "fruit")
+espToggle("Show Distance", "dist")
+espToggle("Show HP", "hp")
+espToggle("Highlight Players", "highlight")
+addDropdown(espCard, "Highlight Color", { "Rosa", "Azul", "Verde", "Roxo" }, false, function(v) state.color = v drawEsp() end)
+addSlider(espCard, "ESP Text Size", 8, 32, 14, function(v) state.size = v drawEsp() end)
+
+---------------------------------------------------------------- Active list
+local listFrame = frame(gui, { Position = UDim2.new(0, 10, 0.3, 60), Size = UDim2.fromOffset(160, 32), BackgroundColor3 = C.card, ClipsDescendants = true }, 14)
+stroke(listFrame)
+local header = frame(listFrame, { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Active = true })
+local listTitle = label(header, "Ativos", { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -64, 1, 0), Font = Enum.Font.GothamBold })
+local minimize = button(header, "–", { Position = UDim2.new(1, -50, 0, 6), Size = UDim2.fromOffset(20, 20) }, 10)
+local hideList = button(header, "x", { Position = UDim2.new(1, -26, 0, 6), Size = UDim2.fromOffset(20, 20) }, 10)
+local listScroll = new("ScrollingFrame", { Position = UDim2.fromOffset(12, 32), Size = UDim2.new(1, -18, 1, -38), BackgroundTransparency = 1,
+	BorderSizePixel = 0, ScrollBarThickness = 2, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y }, listFrame)
+new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, listScroll)
+local _, listMoved = movable(header, listFrame)
+local minimized = false
+
+refreshList = function()
+	for _, child in ipairs(listScroll:GetChildren()) do
+		if child:IsA("TextLabel") then child:Destroy() end
+	end
+	local n = 0
+	for i, f in ipairs(features) do
+		if f.on and not f.noList then
+			n = n + 1
+			label(listScroll, f.name, { Size = UDim2.new(1, 0, 0, 17), TextSize = 11, LayoutOrder = i })
+		end
+	end
+	listTitle.Text = "Ativos (" .. n .. ")"
+	local height = (minimized or n == 0) and 32 or math.min(40 + n * 17, 220)
+	listScroll.Visible = not minimized
+	tween(listFrame, 0.2, { Size = UDim2.fromOffset(160, height) })
+end
+connect(minimize.Activated, function()
+	minimized = not minimized
+	minimize.Text = minimized and "+" or "–"
+	refreshList()
+end)
+themed(refreshList)
+
+---------------------------------------------------------------- Misc
+local menu = addCard(misc.left, "Menu")
+local setShowList = addToggle(menu, "Mostrar ativos", true, function(v) listFrame.Visible = v end, true)
+addToggle(menu, "Notificações", true, function(v) notifyOn = v end, true)
+local setLight, lightFeature = addToggle(menu, "Tema branco", false, function(v)
+	themeButton.Text = v and "Dark" or "Branco"
+	applyTheme(v)
+end, true)
+addSlider(menu, "Escala %", 70, 120, 100, function(v)
+	userScale = v / 100
+	if ready then uiScale.Scale = fitScale() end
+end)
+local other = addCard(misc.right, "Outros")
+label(other, "RightShift abre e fecha.", { Size = UDim2.new(1, 0, 0, 20), TextColor3 = C.dim, LayoutOrder = nextOrder() })
+local unload = button(other, "Descarregar menu", { Size = UDim2.new(1, 0, 0, 28), LayoutOrder = nextOrder() }, 14)
+connect(unload.Activated, function()
+	wipeESP()
+	restoreHitboxes()
+	if fovCircle then pcall(function() fovCircle:Remove() end) end
+	if aimLine then pcall(function() aimLine:Remove() end) end
+	gui:Destroy()
+end)
+connect(hideList.Activated, function() setShowList(false) end)
+connect(themeButton.Activated, function() setLight(not lightFeature.on) end)
+
+---------------------------------------------------------------- Input for skills
+connect(UIS.InputBegan, function(input, typing)
+	if typing then return end
+	if SKILL_KEYS[input.KeyCode] then
+		heldSkills[input.KeyCode] = true
+		lastAction = "skill"
+		LastSkillPressed = SKILL_KEYS[input.KeyCode]
+	elseif (input.UserInputType == Enum.UserInputType.MouseButton1 or input.KeyCode == Enum.KeyCode.R)
+		and next(heldSkills) == nil then
+		lastAction = "m1r"
+	end
+end)
+connect(UIS.InputEnded, function(input)
+	heldSkills[input.KeyCode] = nil
+end)
+
+---------------------------------------------------------------- Avatar previews
+local function buildAvatars()
+	local character = player.Character
+	if not character then return end
+	for _, p in ipairs(previews) do
+		local was = character.Archivable
+		character.Archivable = true
+		local clone = character:Clone()
+		character.Archivable = was
+		if clone then
+			for _, d in ipairs(clone:GetDescendants()) do
+				if d:IsA("BaseScript") or d:IsA("Sound") or d:IsA("BillboardGui") then d:Destroy() end
+			end
+			local rootP = clone:FindFirstChild("HumanoidRootPart")
+			if rootP then rootP.Anchored = true end
+			if p.model then p.model:Destroy() end
+			p.model, p.original = clone, {}
+			for _, d in ipairs(clone:GetDescendants()) do
+				if d:IsA("BasePart") then p.original[d] = { color = d.Color, material = d.Material } end
+			end
+			clone.Parent = p.world
+			clone:PivotTo(CFrame.new())
+			local cf, size = clone:GetBoundingBox()
+			p.center, p.height = cf.Position, size.Y
+			if p == hitPreview and rootP then hitPart.CFrame = rootP.CFrame end
+		end
+	end
+	drawHit()
+	drawEsp()
+end
+
+local float = button(gui, "T", { Position = UDim2.new(0, 10, 0.3, 0), Size = UDim2.fromOffset(48, 48),
+	BackgroundColor3 = C.card, TextSize = 21, Font = Enum.Font.GothamBlack, ZIndex = 10 }, 24)
+stroke(float, C.accent, 2)
+local wasDragged, floatMoved = movable(float, float)
+
+local function setOpen(v)
+	open = v
+	if v then
+		main.Visible = true
+		tween(uiScale, 0.35, { Scale = fitScale() }, Enum.EasingStyle.Back)
+	else
+		tween(uiScale, 0.18, { Scale = 0.001 })
+		task.delay(0.18, function()
+			if not open then main.Visible = false end
+		end)
+	end
+end
+connect(float.Activated, function()
+	if not wasDragged() then setOpen(not open) end
+end)
+connect(close.Activated, function() setOpen(false) end)
+connect(UIS.InputBegan, function(i, typing)
+	if not typing and i.KeyCode == Enum.KeyCode.RightShift then setOpen(not open) end
+end)
+
+connect(RunService.RenderStepped, function(dt)
+	if not main.Visible then return end
+	for _, p in ipairs(previews) do
+		if p.spin then p.yaw = p.yaw + dt * 0.6 end
+		local target = p.center
+		local distance = p.height * 0.85 / math.tan(math.rad(15))
+		if p == hitPreview then
+			if hit.on and hit.visible then distance = math.max(distance, hit.size * 3.2) end
+		else
+			target = target + Vector3.new(0, p.height * 0.2, 0)
+		end
+		local offset = CFrame.Angles(0, p.yaw, 0):VectorToWorldSpace(Vector3.new(0, 0, -distance))
+		p.camera.CFrame = CFrame.lookAt(target + offset, target)
+	end
+end)
+
+connect(player.CharacterAppearanceLoaded, buildAvatars)
+connect(gui.Destroying, function()
+	for _, c in ipairs(connections) do c:Disconnect() end
+	wipeESP()
+	restoreHitboxes()
+end)
+task.spawn(function()
+	if not player.Character then player.CharacterAdded:Wait() end
+	if not player:HasAppearanceLoaded() then task.wait(1.5) end
+	buildAvatars()
+end)
+
+openTab("TP")
+setOpen(true)
+ready = true
+notify("Toxic Ware carregado")
+
+task.delay(0.6, function()
+	if not gui.Parent then return end
+	local rel = main.AbsolutePosition - gui.AbsolutePosition
+	if not floatMoved() then float.Position = UDim2.fromOffset(math.max(6, rel.X - 56), rel.Y) end
+	if not listMoved() then listFrame.Position = UDim2.fromOffset(math.max(6, rel.X - 168), rel.Y + 56) end
+end)
+
+print("[Toxic Ware] loaded with logic")
